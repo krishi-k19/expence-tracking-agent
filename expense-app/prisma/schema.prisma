@@ -1,0 +1,231 @@
+generator client {
+  provider = "prisma-client-js"
+  // The build/test stages run on Debian while the production runner is
+  // Alpine, so the client bundles engines for both platforms.
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  EMPLOYEE
+  MANAGER
+}
+
+enum ReportStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum ExpenseCategory {
+  MEALS
+  TRAVEL
+  LODGING
+  TRANSPORT
+  SUPPLIES
+  OTHER
+}
+
+enum PolicyRuleType {
+  PER_EXPENSE_CAP
+  PER_DAY_CAP
+  RECEIPT_REQUIRED_ABOVE
+}
+
+enum PolicySeverity {
+  BLOCK
+  WARN
+}
+
+enum ApprovalKind {
+  SUBMIT_CLAIM
+  RUN_AUTOMATION
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  EXECUTED
+  REJECTED
+  INVALIDATED
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  SUCCESS
+  FAILED
+}
+
+enum AgentMessageRole {
+  USER
+  ASSISTANT
+  TOOL
+  SYSTEM
+}
+
+model User {
+  id         String   @id @default(cuid())
+  email      String   @unique
+  name       String
+  role       Role     @default(EMPLOYEE)
+  reports    ExpenseReport[] @relation("owner")
+  decisions  ExpenseReport[] @relation("decisions")
+  threads    AgentThread[]
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model ExpenseReport {
+  id           String       @id @default(cuid())
+  employeeId   String
+  employee     User         @relation("owner", fields: [employeeId], references: [id])
+  title        String
+  status       ReportStatus @default(DRAFT)
+  decidedById  String?
+  decidedBy    User?        @relation("decisions", fields: [decidedById], references: [id])
+  decisionNote String?
+  submittedAt  DateTime?
+  decidedAt    DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  expenses       Expense[]
+  receipts       Receipt[]
+  approvals      ApprovalRequest[]
+  threads        AgentThread[]
+  automationRuns AutomationRun[]
+
+  @@index([employeeId])
+  @@index([status])
+}
+
+model Expense {
+  id          String          @id @default(cuid())
+  reportId    String
+  report      ExpenseReport   @relation(fields: [reportId], references: [id])
+  date        DateTime
+  merchant    String
+  category    ExpenseCategory
+  amount      Decimal         @db.Decimal(10, 2)
+  currency    String          @default("USD")
+  description String?
+  confirmedAt DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  receipts    ReceiptExpenseLink[]
+
+  @@index([reportId])
+  @@unique([id, reportId])
+}
+
+model Receipt {
+  id         String        @id @default(cuid())
+  reportId   String
+  report     ExpenseReport @relation(fields: [reportId], references: [id])
+  storedPath String
+  fileName   String
+  mimeType   String
+  sizeBytes  Int
+  ocrText    String?
+  createdAt  DateTime      @default(now())
+
+  expenseLinks ReceiptExpenseLink[]
+
+  @@index([reportId])
+  @@unique([id, reportId])
+}
+
+// A receipt can serve as evidence for several expenses of the same report
+// (e.g. one photo covering multiple line items). The link's reportId plus
+// the two compound foreign keys pin receipt, expense and link to one shared
+// report, so a cross-report link cannot exist even with direct DB writes.
+model ReceiptExpenseLink {
+  receiptId String
+  receipt   Receipt @relation(fields: [receiptId, reportId], references: [id, reportId], onDelete: Cascade)
+  expenseId String
+  expense   Expense @relation(fields: [expenseId, reportId], references: [id, reportId], onDelete: Cascade)
+  reportId  String
+
+  @@id([receiptId, expenseId])
+  @@index([expenseId])
+}
+
+model PolicyRule {
+  id          String         @id @default(cuid())
+  name        String         @unique
+  ruleType    PolicyRuleType
+  category    ExpenseCategory?
+  limitAmount Decimal        @db.Decimal(10, 2)
+  severity    PolicySeverity
+  active      Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+}
+
+model ApprovalRequest {
+  id        String         @id @default(cuid())
+  reportId  String
+  report    ExpenseReport  @relation(fields: [reportId], references: [id])
+  threadId  String?
+  kind      ApprovalKind
+  status    ApprovalStatus @default(PENDING)
+  stateHash String
+  payload   Json
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  automationRuns AutomationRun[]
+
+  @@index([reportId])
+  @@index([status])
+}
+
+model AgentThread {
+  id        String   @id @default(cuid())
+  reportId  String
+  report    ExpenseReport @relation(fields: [reportId], references: [id])
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  messages AgentMessage[]
+
+  @@unique([reportId, userId])
+  @@index([userId])
+}
+
+model AgentMessage {
+  id        String           @id @default(cuid())
+  threadId  String
+  thread    AgentThread      @relation(fields: [threadId], references: [id])
+  role      AgentMessageRole
+  content   String
+  meta      Json?
+  createdAt DateTime         @default(now())
+
+  @@index([threadId])
+}
+
+model AutomationRun {
+  id             String          @id @default(cuid())
+  reportId       String
+  report         ExpenseReport   @relation(fields: [reportId], references: [id])
+  approvalId     String?
+  approval       ApprovalRequest? @relation(fields: [approvalId], references: [id])
+  status         RunStatus       @default(QUEUED)
+  attemptId      String?
+  log            String?
+  screenshotPath String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([reportId])
+}

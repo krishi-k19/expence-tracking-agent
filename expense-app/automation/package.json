@@ -1,0 +1,11 @@
+{
+  "name": "automation-worker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "worker": "node worker.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.55.0"
+  }
+}

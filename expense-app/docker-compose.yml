@@ -1,0 +1,144 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-expense}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-expense}
+      POSTGRES_DB: ${POSTGRES_DB:-expense}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-expense} -d ${POSTGRES_DB:-expense}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      target: runner
+    env_file: .env
+    ports:
+      - "3000:3000"
+    volumes:
+      - receipts:/app/data/receipts
+      - screenshots:/app/data/screenshots
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 60s
+
+  # Test runner only: it never starts other services (the scripts bring up
+  # the main stack for the full suite, or the test-isolated stack for the
+  # reliability suite). `--no-deps` keeps compose from pulling anything in.
+  test:
+    build:
+      context: .
+      target: dev
+    profiles: ["test"]
+    entrypoint: []
+    env_file: .env
+    environment:
+      TEST_BASE_URL: http://app:3000
+      CONCURRENCY_BASE_URL: http://app-test:3000
+      CONCURRENCY_PORTAL_URL: http://portal-test:3000
+      CONCURRENCY_DATABASE_URL: postgresql://expense:expense@db-test:5432/expense
+    command: ["npm", "test"]
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+
+  # --- Isolated reliability stack: own Postgres, app, and portal volumes so
+  # --- concurrency/failure tests never touch existing data. Start with:
+  # --- docker compose --profile test-isolated up -d --build db-test app-test portal-test
+  db-test:
+    image: postgres:16-alpine
+    profiles: ["test-isolated"]
+    environment:
+      POSTGRES_USER: expense
+      POSTGRES_PASSWORD: expense
+      POSTGRES_DB: expense
+    volumes:
+      - pgdata-test:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U expense -d expense"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app-test:
+    build:
+      context: .
+      target: runner
+    profiles: ["test-isolated"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://expense:expense@db-test:5432/expense
+    ports:
+      - "127.0.0.1:3002:3000"
+    volumes:
+      - receipts-test:/app/data/receipts
+      - screenshots-test:/app/data/screenshots
+    depends_on:
+      db-test:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 60s
+
+  portal-test:
+    build: ./portal
+    profiles: ["test-isolated"]
+    ports:
+      - "127.0.0.1:3003:3000"
+    environment:
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+    volumes:
+      - portaldata-test:/data
+
+  portal:
+    build: ./portal
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      HOSTNAME: 0.0.0.0
+    volumes:
+      - portaldata:/data
+
+  automation:
+    build: ./automation
+    env_file: .env
+    environment:
+      APP_URL: http://app:3000
+      PORTAL_URL: http://portal:3001
+      DATA_DIR: /data
+      POLL_MS: 3000
+    volumes:
+      - screenshots:/data
+    depends_on:
+      app:
+        condition: service_healthy
+      portal:
+        condition: service_started
+
+volumes:
+  pgdata:
+  node_modules:
+  receipts:
+  portaldata:
+  screenshots:
+  tessdata:
+  pgdata-test:
+  receipts-test:
+  screenshots-test:
+  portaldata-test:

@@ -1,0 +1,9 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+data/receipts/
+data/screenshots/
+.env
+
+.tesseract/
